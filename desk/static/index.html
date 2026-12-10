@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>光栅尺飞点预测 · 签收台</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#0f1216; --panel:#171c22; --line:#2a323c; --fg:#dde4ec;
+          --dim:#8b98a8; --ok:#48b980; --bad:#e05c5c; --warn:#e0b148; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.5 ui-monospace, Menlo, Consolas, monospace;
+         background:var(--bg); color:var(--fg); }
+  header { padding:16px 22px; border-bottom:1px solid var(--line);
+           display:flex; gap:16px; align-items:baseline; flex-wrap:wrap; }
+  h1 { font-size:16px; margin:0; letter-spacing:.04em; }
+  .tag { color:var(--dim); }
+  main { display:grid; grid-template-columns: 400px 1fr; gap:16px;
+         padding:16px 22px; align-items:start; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .panel { background:var(--panel); border:1px solid var(--line);
+           border-radius:8px; padding:14px; }
+  .panel h2 { font-size:13px; margin:0 0 10px; color:var(--dim);
+              font-weight:600; letter-spacing:.06em; text-transform:uppercase; }
+  label { display:block; color:var(--dim); margin:10px 0 4px; font-size:12px; }
+  textarea, input { width:100%; background:#0c1014; color:var(--fg);
+                    border:1px solid var(--line); border-radius:5px;
+                    padding:8px; font:inherit; }
+  textarea { min-height:74px; resize:vertical; }
+  .row { display:flex; gap:10px; margin-top:12px; flex-wrap:wrap; }
+  button { background:#243040; color:var(--fg); border:1px solid #33465c;
+           border-radius:5px; padding:8px 14px; font:inherit; cursor:pointer; }
+  button:hover { background:#2c3c50; }
+  button.primary { background:#1f5f45; border-color:#2c8a63; }
+  button.primary:hover { background:#267152; }
+  button.danger { background:#5a2323; border-color:#8a3434; }
+  pre { margin:0; white-space:pre-wrap; word-break:break-word; font-size:12px; }
+  .kv { display:grid; grid-template-columns: auto 1fr; gap:2px 12px; font-size:12px; }
+  .kv b { color:var(--dim); font-weight:400; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  th, td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--dim); font-weight:500; }
+  tr.fault td { color:var(--bad); }
+  .msg { margin-top:10px; min-height:1.4em; font-size:12px; }
+  .scroll { max-height:420px; overflow:auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>光栅尺飞点预测 · 签收台</h1>
+  <span class="tag">单拍跟踪库 · 状态以库内可写页为准</span>
+</header>
+<main>
+  <section class="panel">
+    <h2>运行态</h2>
+    <div class="kv" id="state"></div>
+    <h2 style="margin-top:16px">取样</h2>
+    <label for="ticks">拍值 x（逗号或空格分隔，1～128 个，|x|≤100000）</label>
+    <textarea id="ticks" placeholder="8,25,16,24,32"></textarea>
+    <label for="k">剔除上限 K（0～12，至少留 1 拍）</label>
+    <input id="k" type="number" min="0" max="12" value="1">
+    <div class="row">
+      <button id="btn-forensic">取证</button>
+      <button id="btn-sign" class="primary">签收</button>
+      <button id="btn-reset" class="danger">重置</button>
+    </div>
+    <div class="msg" id="msg"></div>
+  </section>
+
+  <section style="display:grid; gap:16px;">
+    <div class="panel">
+      <h2>取证 / 签收结果</h2>
+      <div id="result"><span class="tag">尚无请求</span></div>
+    </div>
+    <div class="panel">
+      <h2>账本</h2>
+      <div class="scroll"><table id="ledger"></table></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+
+function fmtPair(p) {
+  return `p=${p.p} v=${p.v}${p.latched ? ' latched' : ''}`;
+}
+
+async function api(method, path, body) {
+  const opts = {method, headers: {}};
+  if (body !== undefined) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const t0 = performance.now();
+  const res = await fetch(path, opts);
+  const ms = Math.round(performance.now() - t0);
+  let data;
+  try { data = await res.json(); } catch (e) { data = {error: 'bad json'}; }
+  return {status: res.status, data, ms};
+}
+
+function parseTicks() {
+  const raw = $('#ticks').value.trim();
+  if (!raw) throw new Error('请填写拍值');
+  const parts = raw.split(/[\s,]+/).filter(Boolean);
+  return parts.map((s) => {
+    if (!/^-?\d+$/.test(s)) throw new Error('非法整数: ' + s);
+    return parseInt(s, 10);
+  });
+}
+
+function parseK() {
+  const n = Number($('#k').value);
+  if (!Number.isInteger(n) || n < 0 || n > 12) throw new Error('K 需为 0～12 的整数');
+  return n;
+}
+
+function say(text, cls) {
+  const el = $('#msg');
+  el.textContent = text;
+  el.className = 'msg ' + (cls || '');
+}
+
+function renderStatus(st) {
+  const s = st.state;
+  $('#state').innerHTML = `
+    <b>末态</b><span>${fmtPair(s)}</span>
+    <b>变动字节</b><span>${st.changed_bytes}</span>
+    <b>状态区</b><span>${st.state_area_bytes} B</span>
+    <b>可写区</b><span>${st.writable_bytes} B</span>
+    <b>账本条数</b><span>${st.ledger.length}</span>`;
+  renderLedger(st.ledger);
+}
+
+function renderLedger(entries) {
+  const t = $('#ledger');
+  if (!entries.length) {
+    t.innerHTML = '<tr><td class="tag">账本为空</td></tr>';
+    return;
+  }
+  let html = '<tr><th>#</th><th>类型</th><th>剔除</th><th>e 和</th>'
+           + '<th>进场</th><th>末态</th><th>变动字节</th></tr>';
+  for (const e of entries.slice().reverse()) {
+    const bad = e.kind === 'sign' && e.removed_count < 0;
+    html += `<tr class="${bad ? 'fault' : ''}">
+      <td>${e.seq}</td><td>${e.kind === 'sign' ? '签收' : '重置'}</td>
+      <td>${e.kind === 'sign'
+             ? `${e.removed_count} [${e.removed.join(',')}]` : '—'}</td>
+      <td>${e.kind === 'sign' ? e.e_sum : '—'}</td>
+      <td>${e.kind === 'sign' ? fmtPair(e.entry) : '—'}</td>
+      <td>${fmtPair(e.end)}</td>
+      <td>${e.changed_bytes}</td></tr>`;
+  }
+  t.innerHTML = html;
+}
+
+function renderForensics(r) {
+  let html = '<div class="kv">'
+    + `<b>进场态</b><span>${fmtPair(r.entry)}</span>`
+    + `<b>K</b><span>${r.k}</span>`
+    + `<b>0 起首失锁拍</b><span class="${r.first_fault === null ? 'ok' : 'bad'}">`
+    + `${r.first_fault === null ? '无' : r.first_fault}</span>`
+    + `<b>末态</b><span>${fmtPair(r.end)}</span>`
+    + `<b>变动字节</b><span>${r.changed_bytes}</span>`
+    + `<b>卸载重开</b><span>${fmtPair(r.reload)}（变动 ${r.reload.changed_bytes}，`
+    + `${r.reload_equal ? '一致' : '不一致'}）</span>`
+    + `<b>恢复进场态</b><span class="${r.restored_ok ? 'ok' : 'bad'}">`
+    + `${fmtPair(r.restored)}</span></div>`;
+  html += '<table style="margin-top:12px"><tr><th>#</th><th>x</th><th>e</th>'
+        + '<th>rc</th><th>p</th><th>v</th><th>锁</th></tr>';
+  for (const t of r.results) {
+    html += `<tr class="${t.rc ? 'fault' : ''}"><td>${t.i}</td><td>${t.x}</td>`
+          + `<td>${t.e === null ? '—' : t.e}</td><td>${t.rc}</td>`
+          + `<td>${t.p}</td><td>${t.v}</td><td>${t.latched ? '是' : '否'}</td></tr>`;
+  }
+  html += '</table>';
+  $('#result').innerHTML = html;
+}
+
+function renderSign(r) {
+  $('#result').innerHTML = `<div class="kv">
+    <b>剔除数</b><span class="ok">${r.removed_count}</span>
+    <b>升序剔号</b><span>[${r.removed.join(',')}]</span>
+    <b>保留 e 和</b><span>${r.e_sum}</span>
+    <b>进场态</b><span>${fmtPair(r.entry)}</span>
+    <b>推进末态</b><span>${fmtPair(r.end)}</span>
+    <b>变动字节</b><span>${r.changed_bytes}</span>
+    <b>账本序号</b><span>${r.ledger_seq}</span></div>`;
+}
+
+async function refresh() {
+  const {data} = await api('GET', '/api/status');
+  if (data && data.state) renderStatus(data);
+}
+
+$('#btn-forensic').onclick = async () => {
+  let ticks, k;
+  try { ticks = parseTicks(); k = parseK(); }
+  catch (e) { say(e.message, 'bad'); return; }
+  const {status, data, ms} = await api('POST', '/api/forensics', {ticks, k});
+  if (status !== 200) {
+    say(`${data.reason || data.error}（${ms} ms）`, 'bad');
+    await refresh();
+    return;
+  }
+  renderForensics(data);
+  say(`取证完成 ${ms} ms`, 'ok');
+  await refresh();
+};
+
+$('#btn-sign').onclick = async () => {
+  let ticks, k;
+  try { ticks = parseTicks(); k = parseK(); }
+  catch (e) { say(e.message, 'bad'); return; }
+  const {status, data, ms} = await api('POST', '/api/sign', {ticks, k});
+  if (status !== 200) {
+    say(`拒收：${data.reason || data.error}（原态保留，${ms} ms）`, 'bad');
+    await refresh();
+    return;
+  }
+  renderSign(data);
+  say(`签收完成 ${ms} ms`, 'ok');
+  await refresh();
+};
+
+$('#btn-reset').onclick = async () => {
+  const {status, data, ms} = await api('POST', '/api/reset', {});
+  if (status !== 200) { say(data.error || '重置失败', 'bad'); return; }
+  say(`已重置（${ms} ms）`, 'ok');
+  await refresh();
+};
+
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

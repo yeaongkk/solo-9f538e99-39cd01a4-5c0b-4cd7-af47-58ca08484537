@@ -1,0 +1,73 @@
+{
+  "description": "Documented K=1 walkthrough for the tracker signing desk.",
+  "initial_state": {"p": 0, "v": 0, "latched": 0},
+  "steps": [
+    {
+      "kind": "forensics",
+      "ticks": [8, 25, 16, 24, 32],
+      "k": 1,
+      "expect": {
+        "entry": {"p": 0, "v": 0, "latched": 0},
+        "first_fault": 2,
+        "end": {"p": 25, "v": 17, "latched": 1},
+        "changed_bytes": 3,
+        "reload_equal": true,
+        "restored": {"p": 0, "v": 0, "latched": 0}
+      }
+    },
+    {
+      "kind": "sign",
+      "ticks": [8, 25, 16, 24, 32],
+      "k": 1,
+      "expect": {
+        "removed": [1],
+        "removed_count": 1,
+        "e_sum": 8,
+        "end": {"p": 32, "v": 8, "latched": 0},
+        "changed_bytes": 2
+      }
+    },
+    {
+      "kind": "forensics",
+      "ticks": [49, 36, 42, 48],
+      "k": 1,
+      "expect": {
+        "entry": {"p": 32, "v": 8, "latched": 0},
+        "first_fault": 1,
+        "restored": {"p": 32, "v": 8, "latched": 0}
+      }
+    },
+    {
+      "kind": "sign",
+      "ticks": [49, 36, 42, 48],
+      "k": 1,
+      "expect": {
+        "removed": [0],
+        "removed_count": 1,
+        "e_sum": 6,
+        "end": {"p": 48, "v": 6, "latched": 0},
+        "changed_bytes": 2
+      }
+    },
+    {
+      "kind": "reset",
+      "expect": {
+        "state": {"p": 0, "v": 0, "latched": 0},
+        "changed_bytes": 0
+      }
+    },
+    {
+      "kind": "sign_reject",
+      "ticks": [49, 36, 42, 48],
+      "k": 1,
+      "expect": {
+        "reason": "no-tick-left",
+        "state_after": {"p": 0, "v": 0, "latched": 0}
+      }
+    }
+  ],
+  "after": {
+    "state": {"p": 0, "v": 0, "latched": 0},
+    "ledger_kinds": ["sign", "sign", "reset"]
+  }
+}

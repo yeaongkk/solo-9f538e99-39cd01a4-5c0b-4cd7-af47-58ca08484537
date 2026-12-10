@@ -1,0 +1,19 @@
+services:
+  desk:
+    build: .
+    image: tracker-desk:latest
+    ports:
+      - "8080:8080"
+    volumes:
+      - desk-data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    pids_limit: 64
+    restart: unless-stopped
+
+volumes:
+  desk-data:
